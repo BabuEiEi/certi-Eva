@@ -1,0 +1,1548 @@
+<script>
+  var appState = {
+    settings: {
+      systemName: 'ระบบค้นหาเกียรติบัตร',
+      enablePreview: true,
+      enableDownloadAfterEvaluation: true
+    },
+    searchResults: [],
+    currentCandidate: null,
+    currentQuestions: [],
+    unlockedByCertNo: {},
+    adminQuestions: [],
+    adminResponses: [],
+    certificateSettings: null,
+    adminCertificates: []
+  };
+
+  document.addEventListener('DOMContentLoaded', function () {
+    bindEvents_();
+    initApp_();
+  });
+
+  function bindEvents_() {
+    document.getElementById('searchBtn').addEventListener('click', onSearch_);
+    document.getElementById('clearBtn').addEventListener('click', onClearSearch_);
+    document.getElementById('submitEvaluationBtn').addEventListener('click', onSubmitEvaluation_);
+    document.getElementById('cancelEvaluationBtn').addEventListener('click', closeEvaluationPanel_);
+
+    document.getElementById('openAdminLoginBtn').addEventListener('click', function () {
+      showAdminLoginModal_(true);
+    });
+    document.getElementById('closeAdminModalBtn').addEventListener('click', function () {
+      showAdminLoginModal_(false);
+    });
+    document.getElementById('adminLoginBtn').addEventListener('click', onAdminLogin_);
+    document.getElementById('logoutAdminBtn').addEventListener('click', onAdminLogout_);
+
+    document.getElementById('saveQuestionBtn').addEventListener('click', onSaveQuestion_);
+    document.getElementById('clearQuestionFormBtn').addEventListener('click', resetQuestionForm_);
+    document.getElementById('adminTabDashboardBtn').addEventListener('click', function () {
+      switchAdminTab_('dashboard');
+    });
+    document.getElementById('adminTabReportBtn').addEventListener('click', function () {
+      switchAdminTab_('report');
+    });
+    document.getElementById('adminTabQuestionsBtn').addEventListener('click', function () {
+      switchAdminTab_('questions');
+    });
+    document.getElementById('adminTabCertificatesBtn').addEventListener('click', function () {
+      switchAdminTab_('certificates');
+    });
+    document.getElementById('exportPart1CsvBtn').addEventListener('click', function () {
+      exportReportCsv_('part1');
+    });
+    document.getElementById('exportPart2CsvBtn').addEventListener('click', function () {
+      exportReportCsv_('part2');
+    });
+    document.getElementById('exportPart3CsvBtn').addEventListener('click', function () {
+      exportReportCsv_('part3');
+    });
+    document.getElementById('exportAllCsvBtn').addEventListener('click', exportAllReportsCsv_);
+    document.getElementById('saveCertificateSettingsBtn').addEventListener('click', onSaveCertificateSettings_);
+    document.getElementById('activateDriveAuthBtn').addEventListener('click', onActivateDriveAuth_);
+    document.getElementById('generateCertificatesBtn').addEventListener('click', onGenerateCertificates_);
+    document.getElementById('adminCertificateSearchInput').addEventListener('input', renderAdminCertificates_);
+    document.getElementById('adminCertificateActiveOnly').addEventListener('change', renderAdminCertificates_);
+
+    document.getElementById('searchInput').addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        onSearch_();
+      }
+    });
+  }
+
+  function initApp_() {
+    callServer_('getSettingsPublic')
+      .then(function (settings) {
+        appState.settings = settings || appState.settings;
+        document.getElementById('systemName').textContent = appState.settings.systemName || 'ระบบค้นหาเกียรติบัตร';
+      })
+      .catch(function (error) {
+        setMessage_('userMessage', 'โหลดค่าระบบไม่สำเร็จ: ' + error.message, true);
+      });
+  }
+
+  function onSearch_() {
+    var keyword = document.getElementById('searchInput').value.trim();
+    if (!keyword) {
+      setMessage_('userMessage', 'กรุณากรอกชื่อ - นามสกุลก่อนค้นหา', true);
+      return;
+    }
+
+    setMessage_('userMessage', 'กำลังค้นหา...');
+    callServer_('searchCertificate', keyword)
+      .then(function (rows) {
+        appState.searchResults = rows || [];
+        renderSearchResults_();
+
+        if (appState.searchResults.length === 0) {
+          setMessage_('userMessage', 'ไม่พบข้อมูลที่ค้นหา');
+        } else {
+          setMessage_('userMessage', 'พบข้อมูล ' + appState.searchResults.length + ' รายการ');
+        }
+      })
+      .catch(function (error) {
+        setMessage_('userMessage', 'ค้นหาไม่สำเร็จ: ' + error.message, true);
+      });
+  }
+
+  function onClearSearch_() {
+    document.getElementById('searchInput').value = '';
+    appState.searchResults = [];
+    renderSearchResults_();
+    closeEvaluationPanel_();
+    setMessage_('userMessage', '');
+  }
+
+  function renderSearchResults_() {
+    var tbody = document.getElementById('resultBody');
+    tbody.innerHTML = '';
+
+    if (appState.searchResults.length === 0) {
+      var tr = document.createElement('tr');
+      tr.innerHTML = '<td colspan="4" class="muted">ยังไม่มีข้อมูล</td>';
+      tbody.appendChild(tr);
+      return;
+    }
+
+    appState.searchResults.forEach(function (row) {
+      var tr = document.createElement('tr');
+      tr.appendChild(textCell_(row.certNo));
+      tr.appendChild(textCell_(row.fullName));
+      tr.appendChild(textCell_(row.status));
+
+      var actionTd = document.createElement('td');
+      var certKey = String(row.certNo || '').trim();
+      var unlocked = appState.unlockedByCertNo[certKey] || row.unlocked;
+      var actionWrap = document.createElement('div');
+      actionWrap.className = 'action-inline';
+
+      if (row.hasEvaluated && unlocked && !appState.unlockedByCertNo[certKey]) {
+        appState.unlockedByCertNo[certKey] = unlocked;
+      }
+
+      if (row.canEvaluate) {
+        var evalBtn = document.createElement('button');
+        evalBtn.className = 'btn btn-primary';
+        evalBtn.textContent = 'ทำแบบประเมิน';
+        evalBtn.addEventListener('click', function () {
+          openEvaluationPanel_(row);
+        });
+        actionWrap.appendChild(evalBtn);
+      } else if (row.hasEvaluated) {
+        var doneTag = document.createElement('span');
+        doneTag.className = 'badge active';
+        doneTag.textContent = 'ประเมินแล้ว';
+        actionWrap.appendChild(doneTag);
+      }
+
+      if (unlocked) {
+        if (unlocked.enablePreview && unlocked.previewUrl) {
+          var preview = createIconLink_('preview', unlocked.previewUrl, 'ดูตัวอย่างเกียรติบัตร');
+          actionWrap.appendChild(preview);
+        }
+
+        if (unlocked.enableDownloadAfterEvaluation && unlocked.certUrl) {
+          var download = createIconLink_('download', unlocked.certUrl, 'ดาวน์โหลดเกียรติบัตร');
+          actionWrap.appendChild(download);
+        }
+      }
+
+      if (!actionWrap.children.length) {
+        actionTd.appendChild(document.createTextNode('-'));
+      } else {
+        actionTd.appendChild(actionWrap);
+      }
+
+      tr.appendChild(actionTd);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function openEvaluationPanel_(candidate) {
+    appState.currentCandidate = candidate;
+    document.getElementById('evaluationTargetText').textContent =
+      'ผู้ประเมิน: ' + candidate.fullName + ' (' + candidate.certNo + ')';
+
+    setMessage_('userMessage', 'กำลังโหลดคำถาม...');
+    callServer_('getQuestions')
+      .then(function (questions) {
+        appState.currentQuestions = questions || [];
+        renderEvaluationForm_();
+        document.getElementById('evaluationPanel').classList.remove('hidden');
+        setMessage_('userMessage', '');
+      })
+      .catch(function (error) {
+        setMessage_('userMessage', 'โหลดคำถามไม่สำเร็จ: ' + error.message, true);
+      });
+  }
+
+  function renderEvaluationForm_() {
+    var form = document.getElementById('evaluationForm');
+    form.innerHTML = '';
+
+    if (appState.currentQuestions.length === 0) {
+      form.innerHTML = '<p class="muted">ยังไม่มีคำถามในระบบ</p>';
+      return;
+    }
+
+    var totalCount = appState.currentQuestions.length;
+    var requiredCount = appState.currentQuestions.filter(function (q) {
+      return !!q.required;
+    }).length;
+    var groupedParts = groupQuestionsByPart_(appState.currentQuestions);
+
+    var overview = document.createElement('div');
+    overview.className = 'evaluation-overview';
+    overview.innerHTML =
+      '<span class="overview-pill">ทั้งหมด ' + totalCount + ' ข้อ</span>' +
+      '<span class="overview-pill required">บังคับตอบ ' + requiredCount + ' ข้อ</span>';
+    form.appendChild(overview);
+
+    groupedParts.forEach(function (part) {
+      var partSection = document.createElement('section');
+      partSection.className = 'eval-part';
+
+      var partHeader = document.createElement('div');
+      partHeader.className = 'eval-part-header';
+      var partTitle = part.subtitle
+        ? part.label + ' ' + part.subtitle
+        : part.label;
+      partHeader.innerHTML = '<h3>' + partTitle + '</h3>';
+      partSection.appendChild(partHeader);
+
+      // เพิ่มคำอธิบายระดับคะแนนสำหรับตอนที่มีคำถามประเภท rating
+      var hasRating = part.questions.some(function (q) {
+        return String(q.questionType || '').toLowerCase() === 'rating';
+      });
+      if (hasRating) {
+        var legend = document.createElement('div');
+        legend.className = 'rating-legend';
+        legend.innerHTML =
+          '<span>5 หมายถึง มากที่สุด</span>' +
+          '<span>4 หมายถึง มาก</span>' +
+          '<span>3 หมายถึง ปานกลาง</span>' +
+          '<span>2 หมายถึง น้อย</span>' +
+          '<span>1 หมายถึง น้อยที่สุด</span>';
+        partSection.appendChild(legend);
+      }
+
+      part.questions.forEach(function (q) {
+        partSection.appendChild(renderQuestionItem_(q));
+      });
+
+      form.appendChild(partSection);
+    });
+  }
+
+  function renderQuestionItem_(q) {
+      var wrapper = document.createElement('div');
+      wrapper.className = 'question-item';
+      wrapper.setAttribute('data-question-id', q.questionId);
+
+      var title = document.createElement('div');
+      title.className = 'question-title';
+      title.textContent = q.orderNo + '. ' + q.questionText;
+
+      if (q.required) {
+        var mark = document.createElement('span');
+        mark.className = 'required-mark';
+        mark.textContent = '*';
+        title.appendChild(mark);
+      }
+
+      wrapper.appendChild(title);
+      wrapper.appendChild(renderInputByType_(q));
+      return wrapper;
+  }
+
+  function groupQuestionsByPart_(questions) {
+    var map = {};
+    var orderedKeys = [];
+
+    questions.forEach(function (q) {
+      var key = String(q.part || '').trim() || 'default';
+      if (!map[key]) {
+        map[key] = {
+          key: key,
+          questions: []
+        };
+        orderedKeys.push(key);
+      }
+      map[key].questions.push(q);
+    });
+
+    return orderedKeys.map(function (key, index) {
+      var item = map[key];
+      var number = extractPartNumber_(key, index + 1);
+      var subtitle = collectPartSubtitle_(item.questions);
+      return {
+        label: 'ตอนที่ ' + number,
+        subtitle: subtitle,
+        questions: item.questions
+      };
+    });
+  }
+
+  function extractPartNumber_(partText, fallback) {
+    var m = String(partText || '').match(/(\d+)/);
+    if (m) {
+      return Number(m[1]);
+    }
+    return fallback;
+  }
+
+  function collectPartSubtitle_(questions) {
+    var labels = [];
+    questions.forEach(function (q) {
+      var section = String(q.section || '').trim();
+      var category = String(q.category || '').trim();
+      var candidate = section || category;
+      if (candidate && labels.indexOf(candidate) === -1) {
+        labels.push(candidate);
+      }
+    });
+    return labels.slice(0, 2).join(' • ');
+  }
+
+  function renderInputByType_(q) {
+    var type = (q.questionType || '').toLowerCase();
+
+    if (type === 'textarea') {
+      var area = document.createElement('textarea');
+      area.rows = 3;
+      area.name = q.questionId;
+      area.placeholder = 'กรอกคำตอบ';
+      return area;
+    }
+
+    var optionGroup = document.createElement('div');
+    optionGroup.className = 'option-group';
+
+    if (type === 'rating') {
+      var min = 1;
+      var max = 5;
+      if (q.choices && typeof q.choices === 'object' && !Array.isArray(q.choices)) {
+        min = Number(q.choices.min) || 1;
+        max = Number(q.choices.max) || 5;
+      }
+      for (var score = max; score >= min; score--) {
+        optionGroup.appendChild(createRadioOption_(q.questionId, String(score), String(score)));
+      }
+      return optionGroup;
+    }
+
+    var choices = Array.isArray(q.choices) ? q.choices : [];
+    if (choices.length === 0) {
+      choices = ['ตัวเลือก 1', 'ตัวเลือก 2'];
+    }
+
+    choices.forEach(function (choice) {
+      optionGroup.appendChild(createRadioOption_(q.questionId, String(choice), String(choice)));
+    });
+
+    return optionGroup;
+  }
+
+  function createRadioOption_(name, value, labelText) {
+    var wrapper = document.createElement('label');
+    wrapper.className = 'choice-btn';
+
+    var input = document.createElement('input');
+    input.type = 'radio';
+    input.name = name;
+    input.value = value;
+
+    input.addEventListener('change', function () {
+      var siblings = document.querySelectorAll('input[name="' + name + '"]');
+      for (var i = 0; i < siblings.length; i++) {
+        var parentLabel = siblings[i].parentElement;
+        if (parentLabel) {
+          parentLabel.classList.toggle('selected', siblings[i].checked);
+        }
+      }
+    });
+
+    var span = document.createElement('span');
+    span.textContent = labelText;
+
+    wrapper.appendChild(input);
+    wrapper.appendChild(span);
+    return wrapper;
+  }
+
+  function onSubmitEvaluation_() {
+    if (!appState.currentCandidate) {
+      setMessage_('userMessage', 'ไม่พบข้อมูลผู้ทำแบบประเมิน', true);
+      return;
+    }
+
+    var collectResult = collectAnswers_();
+    if (!collectResult.ok) {
+      setMessage_('userMessage', collectResult.message, true);
+      return;
+    }
+
+    setMessage_('userMessage', 'กำลังบันทึกคำตอบ...');
+    callServer_('submitEvaluation', {
+      certNo: appState.currentCandidate.certNo,
+      fullName: appState.currentCandidate.fullName,
+      answers: collectResult.answers
+    })
+      .then(function (result) {
+        var certKey = String(appState.currentCandidate.certNo).trim();
+        var unlockedData = {
+          previewUrl: result.previewUrl,
+          certUrl: result.certUrl,
+          enablePreview: !!result.enablePreview,
+          enableDownloadAfterEvaluation: !!result.enableDownloadAfterEvaluation
+        };
+        appState.unlockedByCertNo[certKey] = unlockedData;
+
+        // อัปเดตสถานะในผลค้นหาปัจจุบันทันที เพื่อไม่ให้ปุ่มประเมินแสดงซ้ำ
+        appState.searchResults.forEach(function (row) {
+          if (String(row.certNo || '').trim() === certKey) {
+            row.canEvaluate = false;
+            row.hasEvaluated = true;
+            row.unlocked = unlockedData;
+          }
+        });
+
+        renderSearchResults_();
+        closeEvaluationPanel_();
+        setMessage_('userMessage', 'ส่งแบบประเมินสำเร็จ');
+      })
+      .catch(function (error) {
+        setMessage_('userMessage', 'ส่งแบบประเมินไม่สำเร็จ: ' + error.message, true);
+      });
+  }
+
+  function collectAnswers_() {
+    var answers = {};
+
+    for (var i = 0; i < appState.currentQuestions.length; i++) {
+      var q = appState.currentQuestions[i];
+      var qid = q.questionId;
+      var type = (q.questionType || '').toLowerCase();
+      var value = '';
+
+      if (type === 'textarea') {
+        var area = document.querySelector('textarea[name="' + qid + '"]');
+        value = area ? area.value.trim() : '';
+      } else {
+        var checked = document.querySelector('input[name="' + qid + '"]:checked');
+        value = checked ? checked.value : '';
+      }
+
+      if (q.required && String(value).trim() === '') {
+        return {
+          ok: false,
+          message: 'กรุณาตอบคำถามที่มีเครื่องหมาย * ให้ครบถ้วน'
+        };
+      }
+
+      answers[qid] = value;
+    }
+
+    return { ok: true, answers: answers };
+  }
+
+  function closeEvaluationPanel_() {
+    appState.currentCandidate = null;
+    appState.currentQuestions = [];
+    document.getElementById('evaluationForm').innerHTML = '';
+    document.getElementById('evaluationPanel').classList.add('hidden');
+  }
+
+  function onAdminLogin_() {
+    var input = document.getElementById('adminPasswordInput');
+    var password = input.value;
+
+    if (!password) {
+      setMessage_('adminLoginMessage', 'กรุณากรอกรหัสผ่าน', true);
+      return;
+    }
+
+    setMessage_('adminLoginMessage', 'กำลังตรวจสอบ...');
+    callServer_('adminLogin', password)
+      .then(function (ok) {
+        if (!ok) {
+          setMessage_('adminLoginMessage', 'รหัสผ่านไม่ถูกต้อง', true);
+          return;
+        }
+
+        input.value = '';
+        setMessage_('adminLoginMessage', '');
+        showAdminLoginModal_(false);
+
+        document.getElementById('userView').classList.add('hidden');
+        document.getElementById('adminView').classList.remove('hidden');
+        document.getElementById('openAdminLoginBtn').classList.add('hidden');
+        switchAdminTab_('dashboard');
+
+        loadAdminData_();
+      })
+      .catch(function (error) {
+        setMessage_('adminLoginMessage', 'เข้าสู่ระบบไม่สำเร็จ: ' + error.message, true);
+      });
+  }
+
+  function onAdminLogout_() {
+    document.getElementById('adminView').classList.add('hidden');
+    document.getElementById('userView').classList.remove('hidden');
+    document.getElementById('openAdminLoginBtn').classList.remove('hidden');
+    switchAdminTab_('dashboard');
+    resetQuestionForm_();
+  }
+
+  function loadAdminData_() {
+    setMessage_('adminDataMessage', 'กำลังโหลดข้อมูล Admin...');
+
+    var tasks = [
+      { key: 'summary', label: 'สรุปแดชบอร์ด', promise: callServer_('getAdminSummary') },
+      { key: 'responses', label: 'ข้อมูลผลประเมิน', promise: callServer_('getResponses') },
+      { key: 'questions', label: 'คำถาม', promise: callServer_('getQuestionsForAdmin') },
+      { key: 'certSettings', label: 'ตั้งค่าเกียรติบัตร', promise: callServer_('getCertificateSettingsAdmin') },
+      { key: 'certificates', label: 'รายการเกียรติบัตร', promise: callServer_('getCertificatesForAdmin') }
+    ];
+
+    return Promise.all(tasks.map(function (task) {
+      return task.promise.then(function (value) {
+        return { status: 'fulfilled', key: task.key, label: task.label, value: value };
+      }).catch(function (error) {
+        return { status: 'rejected', key: task.key, label: task.label, reason: error };
+      });
+    })).then(function (results) {
+      var failed = [];
+
+      results.forEach(function (item) {
+        if (item.status === 'rejected') {
+          failed.push(item.label + ': ' + (item.reason && item.reason.message ? item.reason.message : String(item.reason)));
+          return;
+        }
+
+        if (item.key === 'summary') {
+          renderAdminSummary_(item.value || {});
+          return;
+        }
+
+        if (item.key === 'responses') {
+          appState.adminResponses = item.value || [];
+          refreshAdminReportWithFilter_();
+          return;
+        }
+
+        if (item.key === 'questions') {
+          appState.adminQuestions = item.value || [];
+          renderAdminQuestions_();
+          refreshAdminReportWithFilter_();
+          return;
+        }
+
+        if (item.key === 'certSettings') {
+          appState.certificateSettings = item.value || null;
+          fillCertificateSettingsForm_(appState.certificateSettings || {});
+          return;
+        }
+
+        if (item.key === 'certificates') {
+          appState.adminCertificates = item.value || [];
+          renderAdminCertificates_();
+        }
+      });
+
+      if (failed.length) {
+        setMessage_('adminDataMessage', 'บางส่วนโหลดไม่สำเร็จ: ' + failed.join(' | '), true);
+      } else {
+        setMessage_('adminDataMessage', '');
+      }
+    });
+  }
+
+  function renderAdminSummary_(summary) {
+    document.getElementById('statCertificates').textContent = summary.certificateCount || 0;
+    document.getElementById('statResponses').textContent = summary.responseCount || 0;
+    document.getElementById('statAvgRating').textContent = Number(summary.avgRating || 0).toFixed(2);
+  }
+
+  function renderAdminQuestions_() {
+    var tbody = document.getElementById('questionsBody');
+    tbody.innerHTML = '';
+
+    if (!appState.adminQuestions.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="muted">ยังไม่มีคำถาม</td></tr>';
+      return;
+    }
+
+    appState.adminQuestions.forEach(function (q) {
+      var tr = document.createElement('tr');
+      tr.appendChild(textCell_(q.questionId));
+      tr.appendChild(textCell_(q.questionText));
+      tr.appendChild(textCell_(q.questionType));
+      tr.appendChild(textCell_(q.required ? 'TRUE' : 'FALSE'));
+
+      var activeTd = document.createElement('td');
+      activeTd.innerHTML = q.active
+        ? '<span class="badge active">active</span>'
+        : '<span class="badge inactive">inactive</span>';
+      tr.appendChild(activeTd);
+
+      var actionTd = document.createElement('td');
+
+      var editBtn = document.createElement('button');
+      editBtn.className = 'btn btn-muted';
+      editBtn.textContent = 'แก้ไข';
+      editBtn.addEventListener('click', function () {
+        fillQuestionForm_(q);
+      });
+      actionTd.appendChild(editBtn);
+
+      var disableBtn = document.createElement('button');
+      disableBtn.className = 'btn btn-danger';
+      disableBtn.style.marginLeft = '6px';
+      disableBtn.textContent = 'ปิดใช้งาน';
+      disableBtn.addEventListener('click', function () {
+        onDisableQuestion_(q.questionId);
+      });
+      actionTd.appendChild(disableBtn);
+
+      tr.appendChild(actionTd);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function onSaveQuestion_() {
+    var payload = collectQuestionForm_();
+    if (!payload.questionText || !payload.questionType) {
+      alert('กรุณากรอกข้อความคำถามและประเภทคำถาม');
+      return;
+    }
+
+    var modeUpdate = !!payload.questionId;
+    var api = modeUpdate ? 'updateQuestion' : 'saveQuestion';
+
+    callServer_(api, payload)
+      .then(function () {
+        resetQuestionForm_();
+        return callServer_('getQuestionsForAdmin');
+      })
+      .then(function (rows) {
+        appState.adminQuestions = rows || [];
+        renderAdminQuestions_();
+        refreshAdminReportWithFilter_();
+        return callServer_('getAdminSummary');
+      })
+      .then(function (summary) {
+        renderAdminSummary_(summary || {});
+      })
+      .catch(function (error) {
+        alert('บันทึกคำถามไม่สำเร็จ: ' + error.message);
+      });
+  }
+
+  function onDisableQuestion_(questionId) {
+    if (!confirm('ยืนยันการปิดใช้งานคำถาม ' + questionId + ' ?')) {
+      return;
+    }
+
+    callServer_('deleteQuestion', questionId)
+      .then(function () {
+        return callServer_('getQuestionsForAdmin');
+      })
+      .then(function (rows) {
+        appState.adminQuestions = rows || [];
+        renderAdminQuestions_();
+        refreshAdminReportWithFilter_();
+      })
+      .catch(function (error) {
+        alert('ปิดใช้งานไม่สำเร็จ: ' + error.message);
+      });
+  }
+
+  function collectQuestionForm_() {
+    return {
+      questionId: document.getElementById('qQuestionId').value.trim(),
+      part: document.getElementById('qPart').value.trim(),
+      section: document.getElementById('qSection').value.trim(),
+      category: document.getElementById('qCategory').value.trim(),
+      questionText: document.getElementById('qText').value.trim(),
+      questionType: document.getElementById('qType').value,
+      choices: document.getElementById('qChoices').value.trim(),
+      required: document.getElementById('qRequired').checked,
+      orderNo: Number(document.getElementById('qOrderNo').value || 0),
+      active: document.getElementById('qActive').checked
+    };
+  }
+
+  function fillQuestionForm_(q) {
+    document.getElementById('qQuestionId').value = q.questionId || '';
+    document.getElementById('qPart').value = q.part || '';
+    document.getElementById('qSection').value = q.section || '';
+    document.getElementById('qCategory').value = q.category || '';
+    document.getElementById('qText').value = q.questionText || '';
+    document.getElementById('qType').value = q.questionType || 'radio';
+    document.getElementById('qChoices').value = q.choices ? JSON.stringify(q.choices) : '';
+    document.getElementById('qRequired').checked = !!q.required;
+    document.getElementById('qOrderNo').value = q.orderNo || 0;
+    document.getElementById('qActive').checked = !!q.active;
+  }
+
+  function resetQuestionForm_() {
+    document.getElementById('qQuestionId').value = '';
+    document.getElementById('qPart').value = '';
+    document.getElementById('qSection').value = '';
+    document.getElementById('qCategory').value = '';
+    document.getElementById('qText').value = '';
+    document.getElementById('qType').value = 'radio';
+    document.getElementById('qChoices').value = '';
+    document.getElementById('qRequired').checked = false;
+    document.getElementById('qOrderNo').value = '';
+    document.getElementById('qActive').checked = true;
+  }
+
+  function fillCertificateSettingsForm_(settings) {
+    document.getElementById('certTemplateSlideId').value = settings.templateSlideId || '';
+    document.getElementById('certOutputFolderId').value = settings.outputFolderId || '';
+    document.getElementById('certPrefix').value = settings.prefix || '';
+    document.getElementById('certFiscalYear').value = settings.fiscalYear || '';
+    document.getElementById('certStartNumber').value = settings.startNumber || '';
+    document.getElementById('certEndNumber').value = settings.endNumber || '';
+  }
+
+  function collectCertificateSettingsForm_() {
+    return {
+      templateSlideId: document.getElementById('certTemplateSlideId').value.trim(),
+      outputFolderId: document.getElementById('certOutputFolderId').value.trim(),
+      prefix: document.getElementById('certPrefix').value.trim(),
+      fiscalYear: document.getElementById('certFiscalYear').value.trim(),
+      startNumber: document.getElementById('certStartNumber').value.trim(),
+      endNumber: document.getElementById('certEndNumber').value.trim()
+    };
+  }
+
+  function onSaveCertificateSettings_() {
+    var payload = collectCertificateSettingsForm_();
+    setMessage_('certificateGenerateMessage', 'กำลังบันทึกการตั้งค่า...');
+    callServer_('saveCertificateSettings', payload)
+      .then(function (result) {
+        appState.certificateSettings = result.settings || payload;
+        fillCertificateSettingsForm_(appState.certificateSettings);
+        setMessage_('certificateGenerateMessage', 'บันทึกการตั้งค่าเรียบร้อย');
+      })
+      .catch(function (error) {
+        setMessage_('certificateGenerateMessage', 'บันทึกการตั้งค่าไม่สำเร็จ: ' + error.message, true);
+      });
+  }
+
+  function onActivateDriveAuth_() {
+    setMessage_('driveAuthMessage', 'กำลังเรียกสิทธิ Drive...');
+    callServer_('activateDriveAuthorization', collectCertificateSettingsForm_())
+      .then(function (result) {
+        var message = result && result.message ? result.message : 'เปิดสิทธิ Drive เรียบร้อย';
+        setMessage_('driveAuthMessage', message);
+      })
+      .catch(function (error) {
+        setMessage_('driveAuthMessage', 'Activate Drive ไม่สำเร็จ: ' + error.message, true);
+      });
+  }
+
+  function onGenerateCertificates_() {
+    var rowCount = Number(document.getElementById('certGenerateRowCount').value || 0);
+    if (rowCount < 1) {
+      setMessage_('certificateGenerateMessage', 'กรุณาระบุจำนวนแถวที่ต้องการสร้าง', true);
+      return;
+    }
+
+    var settingsPayload = collectCertificateSettingsForm_();
+    setMessage_('certificateGenerateMessage', 'กำลังสร้างเกียรติบัตร...');
+    callServer_('saveCertificateSettings', settingsPayload)
+      .then(function (result) {
+        appState.certificateSettings = result.settings || settingsPayload;
+        fillCertificateSettingsForm_(appState.certificateSettings);
+        return callServer_('generateCertificates', { rowCount: rowCount });
+      })
+      .then(function (result) {
+        document.getElementById('certGenerateRowCount').value = '';
+        return Promise.resolve(loadAdminData_()).then(function () {
+          setMessage_('certificateGenerateMessage', 'สร้างเกียรติบัตรสำเร็จ ' + (result.count || 0) + ' รายการ');
+        });
+      })
+      .catch(function (error) {
+        setMessage_('certificateGenerateMessage', 'สร้างเกียรติบัตรไม่สำเร็จ: ' + error.message, true);
+      });
+  }
+
+  function renderAdminCertificates_() {
+    var tbody = document.getElementById('adminCertificatesBody');
+    tbody.innerHTML = '';
+
+    var keyword = document.getElementById('adminCertificateSearchInput').value.trim().toLowerCase();
+    var activeOnly = document.getElementById('adminCertificateActiveOnly').checked;
+    var rows = appState.adminCertificates.filter(function (row) {
+      var matchKeyword = !keyword || String(row.fullName || '').toLowerCase().indexOf(keyword) !== -1;
+      var matchActive = !activeOnly || String(row.status || '').trim().toLowerCase() === 'active';
+      return matchKeyword && matchActive;
+    });
+
+    if (!rows.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted">ยังไม่มีข้อมูลเกียรติบัตร</td></tr>';
+      return;
+    }
+
+    rows.forEach(function (row) {
+      var tr = document.createElement('tr');
+      tr.appendChild(textCell_(row.certNo || '-'));
+      tr.appendChild(textCell_(row.fullName || ''));
+      tr.appendChild(textCell_(row.status || ''));
+
+      var fileTd = document.createElement('td');
+      var fileWrap = document.createElement('div');
+      fileWrap.className = 'action-inline';
+      if (row.previewUrl) {
+        fileWrap.appendChild(createIconLink_('preview', row.previewUrl, 'เปิดตัวอย่างเกียรติบัตร'));
+      }
+      if (row.certUrl) {
+        fileWrap.appendChild(createIconLink_('download', row.certUrl, 'เปิดลิงก์ดาวน์โหลดเกียรติบัตร'));
+      }
+      if (!row.previewUrl && !row.certUrl) {
+        fileTd.textContent = 'ยังไม่มีไฟล์';
+      } else {
+        fileTd.appendChild(fileWrap);
+      }
+      tr.appendChild(fileTd);
+
+      var actionTd = document.createElement('td');
+      var button = document.createElement('button');
+      button.className = 'btn btn-outline btn-sm';
+      button.textContent = row.hasAssets ? 'สร้างใหม่เฉพาะ 1 รายการ' : 'สร้างเฉพาะ 1 รายการ';
+      button.addEventListener('click', function () {
+        onRegenerateCertificate_(row.rowNum);
+      });
+      actionTd.appendChild(button);
+      tr.appendChild(actionTd);
+
+      tbody.appendChild(tr);
+    });
+  }
+
+  function onRegenerateCertificate_(rowNum) {
+    var settingsPayload = collectCertificateSettingsForm_();
+    setMessage_('certificateGenerateMessage', 'กำลังสร้างเกียรติบัตรเฉพาะรายการ...');
+    callServer_('saveCertificateSettings', settingsPayload)
+      .then(function (result) {
+        appState.certificateSettings = result.settings || settingsPayload;
+        fillCertificateSettingsForm_(appState.certificateSettings);
+        return callServer_('regenerateCertificate', { rowNum: rowNum });
+      })
+      .then(function (result) {
+        return Promise.resolve(loadAdminData_()).then(function () {
+          setMessage_('certificateGenerateMessage', 'สร้างเกียรติบัตรสำเร็จ: ' + (result.fullName || '1 รายการ'));
+        });
+      })
+      .catch(function (error) {
+        setMessage_('certificateGenerateMessage', 'สร้างเกียรติบัตรไม่สำเร็จ: ' + error.message, true);
+      });
+  }
+
+  function showAdminLoginModal_(show) {
+    var modal = document.getElementById('adminLoginModal');
+    if (show) {
+      modal.classList.remove('hidden');
+    } else {
+      modal.classList.add('hidden');
+      setMessage_('adminLoginMessage', '');
+      document.getElementById('adminPasswordInput').value = '';
+    }
+  }
+
+  function switchAdminTab_(tabKey) {
+    var dashboardBtn = document.getElementById('adminTabDashboardBtn');
+    var reportBtn = document.getElementById('adminTabReportBtn');
+    var questionsBtn = document.getElementById('adminTabQuestionsBtn');
+    var certificatesBtn = document.getElementById('adminTabCertificatesBtn');
+    var dashboardPanel = document.getElementById('adminDashboardPanel');
+    var reportPanel = document.getElementById('adminReportPanel');
+    var questionsPanel = document.getElementById('adminQuestionsPanel');
+    var certificatesPanel = document.getElementById('adminCertificatesPanel');
+
+    var isDashboard = tabKey === 'dashboard';
+    var isReport = tabKey === 'report';
+    var isQuestions = tabKey === 'questions';
+    var isCertificates = tabKey === 'certificates';
+
+    dashboardBtn.classList.toggle('active', isDashboard);
+    reportBtn.classList.toggle('active', isReport);
+    questionsBtn.classList.toggle('active', isQuestions);
+    certificatesBtn.classList.toggle('active', isCertificates);
+
+    dashboardPanel.classList.toggle('hidden', !isDashboard);
+    reportPanel.classList.toggle('hidden', !isReport);
+    questionsPanel.classList.toggle('hidden', !isQuestions);
+    certificatesPanel.classList.toggle('hidden', !isCertificates);
+  }
+
+  function renderAdminReport_(questions, responses) {
+    renderReportPart1_(questions, responses);
+    renderReportPart2_(questions, responses);
+    renderReportPart3_(questions, responses);
+  }
+
+  function refreshAdminReportWithFilter_() {
+    renderAdminReport_(appState.adminQuestions, appState.adminResponses.slice());
+  }
+
+  function renderReportPart1_(questions, responses) {
+    var tbody = document.getElementById('reportPart1Body');
+    tbody.innerHTML = '';
+
+    var list = questions.filter(function (q) {
+      return getPartNumber_(q.part) === 1;
+    }).sort(function (a, b) {
+      return Number(a.orderNo || 0) - Number(b.orderNo || 0);
+    });
+
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted">ไม่พบคำถามตอนที่ 1</td></tr>';
+      return;
+    }
+
+    list.forEach(function (q) {
+      var values = collectAnswersByQuestion_(responses, q.questionId).filter(function (v) {
+        return String(v).trim() !== '';
+      });
+      var choices = Array.isArray(q.choices) ? q.choices.slice() : [];
+
+      values.forEach(function (v) {
+        if (choices.indexOf(v) === -1) {
+          choices.push(v);
+        }
+      });
+
+      if (!choices.length) {
+        choices = ['-'];
+      }
+
+      var answeredCount = values.length;
+      choices.forEach(function (choice, index) {
+        var freq = values.filter(function (v) { return String(v) === String(choice); }).length;
+        var pct = answeredCount > 0 ? ((freq / answeredCount) * 100).toFixed(2) : '0.00';
+
+        var tr = document.createElement('tr');
+        if (index === 0) {
+          tr.appendChild(textCell_(q.orderNo));
+          tr.appendChild(textCell_(q.questionText));
+        } else {
+          tr.appendChild(textCell_(''));
+          tr.appendChild(textCell_(''));
+        }
+        tr.appendChild(textCell_(choice));
+        tr.appendChild(textCell_(freq));
+        tr.appendChild(textCell_(pct));
+        tbody.appendChild(tr);
+      });
+    });
+  }
+
+  function renderReportPart2_(questions, responses) {
+    var tbody = document.getElementById('reportPart2Body');
+    tbody.innerHTML = '';
+
+    var list = questions.filter(function (q) {
+      return getPartNumber_(q.part) === 2;
+    }).sort(function (a, b) {
+      return Number(a.orderNo || 0) - Number(b.orderNo || 0);
+    });
+
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="muted">ไม่พบคำถามตอนที่ 2</td></tr>';
+      return;
+    }
+
+    var grouped = {};
+    var order = [];
+    var allValuesOverall = [];
+    var allQuestionIds = [];
+
+    list.forEach(function (q) {
+      var dim = getDimensionLabel_(q);
+      if (!grouped[dim]) {
+        grouped[dim] = [];
+        order.push(dim);
+      }
+      grouped[dim].push(q);
+    });
+
+    order.forEach(function (dim) {
+      var groupHeader = document.createElement('tr');
+      groupHeader.className = 'report-group-row';
+      var headerTd = document.createElement('td');
+      headerTd.colSpan = 6;
+      headerTd.textContent = 'ด้าน: ' + dim;
+      groupHeader.appendChild(headerTd);
+      tbody.appendChild(groupHeader);
+
+      var allValuesInDim = [];
+      var qids = [];
+
+      grouped[dim].forEach(function (q) {
+        var values = collectAnswersByQuestion_(responses, q.questionId)
+          .map(function (v) { return Number(v); })
+          .filter(function (n) { return !isNaN(n); });
+
+        var stats = calculateNumericStats_(values);
+        allValuesInDim = allValuesInDim.concat(values);
+        allValuesOverall = allValuesOverall.concat(values);
+        qids.push(String(q.questionId || '').trim());
+        allQuestionIds.push(String(q.questionId || '').trim());
+
+        var tr = document.createElement('tr');
+        tr.appendChild(textCell_(q.orderNo));
+        tr.appendChild(textCell_(q.questionText));
+        tr.appendChild(textCell_(stats.count));
+        tr.appendChild(textCell_(stats.count > 0 ? stats.mean.toFixed(2) : '-'));
+        tr.appendChild(textCell_(stats.count > 0 ? stats.sd.toFixed(2) : '-'));
+        tr.appendChild(textCell_(stats.count > 0 ? getQualityLevel_(stats.mean) : '-'));
+        tbody.appendChild(tr);
+      });
+
+      var dimStats = calculateNumericStats_(allValuesInDim);
+      var dimRespondents = countRespondentsForQuestionIds_(responses, qids);
+
+      var summaryTr = document.createElement('tr');
+      summaryTr.className = 'report-summary-row';
+      var summaryLabelTd = document.createElement('td');
+      summaryLabelTd.colSpan = 2;
+      summaryLabelTd.textContent = 'ภาพรวมรายด้าน ' + dim;
+      summaryTr.appendChild(summaryLabelTd);
+      summaryTr.appendChild(textCell_(dimRespondents));
+      summaryTr.appendChild(textCell_(dimStats.count > 0 ? dimStats.mean.toFixed(2) : '-'));
+      summaryTr.appendChild(textCell_(dimStats.count > 0 ? dimStats.sd.toFixed(2) : '-'));
+      summaryTr.appendChild(textCell_(dimStats.count > 0 ? getQualityLevel_(dimStats.mean) : '-'));
+      tbody.appendChild(summaryTr);
+    });
+
+    if (order.length > 1) {
+      var overallStats = calculateNumericStats_(allValuesOverall);
+      var overallRespondents = countRespondentsForQuestionIds_(responses, allQuestionIds);
+
+      var overallTr = document.createElement('tr');
+      overallTr.className = 'report-summary-row report-overall-row';
+      var overallLabelTd = document.createElement('td');
+      overallLabelTd.colSpan = 2;
+      overallLabelTd.textContent = 'ภาพรวมทุกด้าน';
+      overallTr.appendChild(overallLabelTd);
+      overallTr.appendChild(textCell_(overallRespondents));
+      overallTr.appendChild(textCell_(overallStats.count > 0 ? overallStats.mean.toFixed(2) : '-'));
+      overallTr.appendChild(textCell_(overallStats.count > 0 ? overallStats.sd.toFixed(2) : '-'));
+      overallTr.appendChild(textCell_(overallStats.count > 0 ? getQualityLevel_(overallStats.mean) : '-'));
+      tbody.appendChild(overallTr);
+    }
+  }
+
+  function getDimensionLabel_(question) {
+    var category = String(question.category || '').trim();
+    var section = String(question.section || '').trim();
+    return category || section || 'ไม่ระบุด้าน';
+  }
+
+  function calculateNumericStats_(values) {
+    var count = values.length;
+    if (!count) {
+      return { count: 0, mean: 0, sd: 0 };
+    }
+
+    var mean = values.reduce(function (sum, x) { return sum + x; }, 0) / count;
+    var variance = values.reduce(function (sum, x) {
+      return sum + Math.pow(x - mean, 2);
+    }, 0) / count;
+    return {
+      count: count,
+      mean: mean,
+      sd: Math.sqrt(variance)
+    };
+  }
+
+  function countRespondentsForQuestionIds_(responses, questionIds) {
+    var qidMap = {};
+    questionIds.forEach(function (qid) {
+      if (qid) {
+        qidMap[qid.toLowerCase()] = true;
+      }
+    });
+
+    var respondentSet = {};
+    responses.forEach(function (r) {
+      var answers = extractAnswersObject_(r);
+      if (!answers || typeof answers !== 'object') {
+        return;
+      }
+
+      var hasAny = Object.keys(answers).some(function (key) {
+        var normalized = String(key || '').trim().toLowerCase();
+        if (!qidMap[normalized]) {
+          return false;
+        }
+        var val = answers[key];
+        return val !== undefined && val !== null && String(val).trim() !== '';
+      });
+
+      if (hasAny) {
+        var cert = String(r.certNo || '').trim();
+        var name = String(r.fullName || '').trim();
+        var rowKey = cert + '|' + name;
+        respondentSet[rowKey] = true;
+      }
+    });
+
+    return Object.keys(respondentSet).length;
+  }
+
+  function renderReportPart3_(questions, responses) {
+    var tbody = document.getElementById('reportPart3Body');
+    tbody.innerHTML = '';
+
+    var list = questions.filter(function (q) {
+      return getPartNumber_(q.part) === 3;
+    }).sort(function (a, b) {
+      return Number(a.orderNo || 0) - Number(b.orderNo || 0);
+    });
+
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="3" class="muted">ไม่พบคำถามตอนที่ 3</td></tr>';
+      return;
+    }
+
+    list.forEach(function (q) {
+      var values = collectAnswersByQuestion_(responses, q.questionId).filter(function (v) {
+        return String(v).trim() !== '';
+      });
+
+      var tr = document.createElement('tr');
+      tr.appendChild(textCell_(q.orderNo));
+      tr.appendChild(textCell_(q.questionText));
+
+      var answersTd = document.createElement('td');
+      if (!values.length) {
+        answersTd.textContent = '-';
+      } else {
+        var listWrap = document.createElement('ol');
+        listWrap.className = 'report-answer-list';
+        values.forEach(function (ans) {
+          var li = document.createElement('li');
+          li.textContent = ans;
+          listWrap.appendChild(li);
+        });
+        answersTd.appendChild(listWrap);
+      }
+      tr.appendChild(answersTd);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function collectAnswersByQuestion_(responses, questionId) {
+    var key = String(questionId || '').trim();
+    var keyNorm = key.toLowerCase();
+    if (!key) {
+      return [];
+    }
+
+    var result = [];
+    responses.forEach(function (r) {
+      var answers = extractAnswersObject_(r);
+      if (!answers || typeof answers !== 'object') {
+        return;
+      }
+
+      var matchedValue;
+      if (Object.prototype.hasOwnProperty.call(answers, key)) {
+        matchedValue = answers[key];
+      } else {
+        Object.keys(answers).some(function (answerKey) {
+          if (String(answerKey || '').trim().toLowerCase() === keyNorm) {
+            matchedValue = answers[answerKey];
+            return true;
+          }
+          return false;
+        });
+      }
+
+      if (matchedValue !== undefined && matchedValue !== null) {
+        result.push(matchedValue);
+      }
+    });
+    return result;
+  }
+
+  function extractAnswersObject_(responseRow) {
+    var parsed = responseRow ? normalizePossibleJson_(responseRow.answerJson) : null;
+
+    if (!parsed && responseRow) {
+      parsed = normalizePossibleJson_(responseRow.answer);
+    }
+
+    if (!parsed) {
+      return {};
+    }
+
+    if (parsed.answers !== undefined) {
+      var normalizedAnswers = normalizePossibleJson_(parsed.answers);
+      if (Array.isArray(normalizedAnswers)) {
+        return convertAnswerArrayToMap_(normalizedAnswers);
+      }
+      if (normalizedAnswers && typeof normalizedAnswers === 'object') {
+        return normalizedAnswers;
+      }
+    }
+
+    if (Array.isArray(parsed)) {
+      return convertAnswerArrayToMap_(parsed);
+    }
+
+    if (parsed && typeof parsed === 'object') {
+      return parsed;
+    }
+
+    return {};
+  }
+
+  function normalizePossibleJson_(value) {
+    if (value === null || value === undefined) {
+      return null;
+    }
+
+    if (typeof value === 'string') {
+      var text = value.trim();
+      if (!text) {
+        return null;
+      }
+      try {
+        return JSON.parse(text);
+      } catch (error) {
+        return null;
+      }
+    }
+
+    return value;
+  }
+
+  function convertAnswerArrayToMap_(arr) {
+    var map = {};
+    arr.forEach(function (item) {
+      if (!item || typeof item !== 'object') {
+        return;
+      }
+
+      var key = item.questionId || item.qid || item.id || item.key;
+      var value = item.answer;
+      if (value === undefined) {
+        value = item.value;
+      }
+
+      if (key !== undefined && key !== null) {
+        map[String(key).trim()] = value;
+      }
+    });
+    return map;
+  }
+
+  function getPartNumber_(partText) {
+    var m = String(partText || '').match(/(\d+)/);
+    return m ? Number(m[1]) : 0;
+  }
+
+  function getQualityLevel_(mean) {
+    if (mean >= 4.51) {
+      return 'มากที่สุด';
+    }
+    if (mean >= 3.51) {
+      return 'มาก';
+    }
+    if (mean >= 2.51) {
+      return 'ปานกลาง';
+    }
+    if (mean >= 1.51) {
+      return 'น้อย';
+    }
+    return 'น้อยที่สุด';
+  }
+
+  function exportReportCsv_(partKey) {
+    var config = {
+      part1: {
+        tableBodyId: 'reportPart1Body',
+        filePrefix: 'report_part1_frequency_percent'
+      },
+      part2: {
+        tableBodyId: 'reportPart2Body',
+        filePrefix: 'report_part2_statistics'
+      },
+      part3: {
+        tableBodyId: 'reportPart3Body',
+        filePrefix: 'report_part3_answers'
+      }
+    }[partKey];
+
+    if (!config) {
+      return;
+    }
+
+    var tbody = document.getElementById(config.tableBodyId);
+    if (!tbody) {
+      alert('ไม่พบตารางรายงานที่ต้องการ export');
+      return;
+    }
+
+    var table = tbody.closest('table');
+    if (!table) {
+      alert('ไม่พบโครงสร้างตาราง');
+      return;
+    }
+
+    var csv = buildCsvFromTable_(table);
+    if (!csv) {
+      alert('ไม่มีข้อมูลสำหรับ export');
+      return;
+    }
+
+    downloadCsv_(csv, config.filePrefix + '_' + getFileTimestamp_() + '.csv');
+  }
+
+  function exportAllReportsCsv_() {
+    var sections = [
+      {
+        title: 'ตอนที่ 1: ความถี่และร้อยละ',
+        tableId: 'reportPart1Body'
+      },
+      {
+        title: 'ตอนที่ 2: จำนวนผู้ตอบ ค่าเฉลี่ย ส่วนเบี่ยงเบนมาตรฐาน และระดับคุณภาพ',
+        tableId: 'reportPart2Body'
+      },
+      {
+        title: 'ตอนที่ 3: ข้อมูลรายข้อ',
+        tableId: 'reportPart3Body'
+      }
+    ];
+
+    var chunks = [];
+    sections.forEach(function (section) {
+      var tbody = document.getElementById(section.tableId);
+      if (!tbody) {
+        return;
+      }
+      var table = tbody.closest('table');
+      if (!table) {
+        return;
+      }
+      var csv = buildCsvFromTable_(table);
+      if (!csv) {
+        return;
+      }
+
+      chunks.push(csvEscape_(section.title));
+      chunks.push(csv);
+      chunks.push('');
+    });
+
+    if (!chunks.length) {
+      alert('ไม่มีข้อมูลสำหรับ export');
+      return;
+    }
+
+    var allCsv = chunks.join('\n');
+    downloadCsv_(allCsv, 'report_all_parts_' + getFileTimestamp_() + '.csv');
+  }
+
+  function buildCsvFromTable_(tableEl) {
+    var rows = tableEl.querySelectorAll('tr');
+    if (!rows.length) {
+      return '';
+    }
+
+    var lines = [];
+    rows.forEach(function (tr) {
+      var cells = tr.querySelectorAll('th,td');
+      var rowValues = [];
+      cells.forEach(function (cell) {
+        var text = (cell.innerText || cell.textContent || '').replace(/\n+/g, ' | ').trim();
+        rowValues.push(csvEscape_(text));
+      });
+      if (rowValues.length) {
+        lines.push(rowValues.join(','));
+      }
+    });
+
+    return lines.join('\n');
+  }
+
+  function csvEscape_(value) {
+    var text = String(value || '');
+    if (/[",\n]/.test(text)) {
+      return '"' + text.replace(/"/g, '""') + '"';
+    }
+    return text;
+  }
+
+  function downloadCsv_(csvText, fileName) {
+    var blob = new Blob(['\ufeff' + csvText], { type: 'text/csv;charset=utf-8;' });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  function getFileTimestamp_() {
+    var d = new Date();
+    return [
+      d.getFullYear(),
+      pad2_(d.getMonth() + 1),
+      pad2_(d.getDate()),
+      '_',
+      pad2_(d.getHours()),
+      pad2_(d.getMinutes()),
+      pad2_(d.getSeconds())
+    ].join('');
+  }
+
+  function pad2_(n) {
+    return String(n).padStart(2, '0');
+  }
+
+  function setMessage_(id, text, isError) {
+    var el = document.getElementById(id);
+    el.textContent = text || '';
+    el.classList.toggle('error', !!isError);
+  }
+
+  function textCell_(value) {
+    var td = document.createElement('td');
+    td.textContent = value === null || value === undefined ? '' : String(value);
+    return td;
+  }
+
+  function createIconLink_(type, href, title) {
+    var a = document.createElement('a');
+    a.href = href;
+    a.target = '_blank';
+    a.className = 'action-icon-link';
+    a.title = title;
+    a.setAttribute('data-tooltip', title);
+    a.setAttribute('aria-label', title);
+
+    if (type === 'preview') {
+      a.innerHTML =
+        '<svg viewBox="0 0 24 24" role="img" aria-hidden="true" focusable="false">' +
+        '<path d="M12 5c5.5 0 9.27 4.44 10.67 6.39a1 1 0 0 1 0 1.22C21.27 14.56 17.5 19 12 19S2.73 14.56 1.33 12.61a1 1 0 0 1 0-1.22C2.73 9.44 6.5 5 12 5Zm0 2C8.03 7 5.03 10.02 3.42 12 5.03 13.98 8.03 17 12 17s6.97-3.02 8.58-5C18.97 10.02 15.97 7 12 7Zm0 2.5A2.5 2.5 0 1 1 9.5 12 2.5 2.5 0 0 1 12 9.5Z"></path>' +
+        '</svg>';
+      return a;
+    }
+
+    a.innerHTML =
+      '<svg viewBox="0 0 24 24" role="img" aria-hidden="true" focusable="false">' +
+      '<path d="M12 3a1 1 0 0 1 1 1v8.59l2.3-2.29a1 1 0 1 1 1.4 1.41l-4 3.99a1 1 0 0 1-1.4 0l-4-3.99a1 1 0 0 1 1.4-1.41L11 12.59V4a1 1 0 0 1 1-1Zm-7 14a1 1 0 0 1 1 1v1h12v-1a1 1 0 1 1 2 0v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1Z"></path>' +
+      '</svg>';
+    return a;
+  }
+
+  function formatDateTime_(value) {
+    var d = parseDateValue_(value);
+    if (!d) {
+      return value ? String(value) : '';
+    }
+    return d.toLocaleString('th-TH');
+  }
+
+  function parseDateValue_(value) {
+    if (!value) {
+      return null;
+    }
+
+    if (value instanceof Date && !isNaN(value.getTime())) {
+      return value;
+    }
+
+    var text = String(value).trim();
+    if (!text) {
+      return null;
+    }
+
+    // รูปแบบ ISO หรือ yyyy-MM-dd HH:mm:ss
+    var normalized = text.replace(' ', 'T');
+    var direct = new Date(normalized);
+    if (!isNaN(direct.getTime())) {
+      return direct;
+    }
+
+    // รองรับ dd/MM/yyyy และ dd/MM/yyyy HH:mm:ss
+    var m = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+    if (m) {
+      var day = Number(m[1]);
+      var month = Number(m[2]) - 1;
+      var year = Number(m[3]);
+      var hh = Number(m[4] || 0);
+      var mm = Number(m[5] || 0);
+      var ss = Number(m[6] || 0);
+      var parsed = new Date(year, month, day, hh, mm, ss);
+      if (!isNaN(parsed.getTime())) {
+        return parsed;
+      }
+    }
+
+    return null;
+  }
+
+  function callServer_(functionName) {
+    var args = Array.prototype.slice.call(arguments, 1);
+
+    return new Promise(function (resolve, reject) {
+      if (!google || !google.script || !google.script.run) {
+        reject(new Error('ไม่พบ google.script.run ในหน้าเว็บนี้'));
+        return;
+      }
+
+      var runner = google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(function (error) {
+          var message = error && error.message ? error.message : String(error || 'Unknown error');
+          reject(new Error(message));
+        });
+
+      var serverFn = runner[functionName];
+      if (typeof serverFn !== 'function') {
+        reject(new Error('ไม่พบฟังก์ชันฝั่งเซิร์ฟเวอร์: ' + functionName + ' กรุณา push และ deploy เวอร์ชันล่าสุด'));
+        return;
+      }
+
+      try {
+        serverFn.apply(runner, args);
+      } catch (error) {
+        reject(new Error(error && error.message ? error.message : String(error)));
+      }
+    });
+  }
+</script>
